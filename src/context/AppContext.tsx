@@ -3,7 +3,6 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from 'react';
 import {
@@ -13,27 +12,45 @@ import {
 } from '../data/initialData';
 import {
   ContactSettings,
-  DeletedEnquiryItem,
   EnquiryItem,
   EnquiryStatus,
-  EnquirySubmissionResult,
   GalleryItem,
   Language,
-  OwnerNotificationItem,
   PageRoute,
   ServiceItem,
+  StaffAccount,
   StaffRole,
+  StaffSession,
 } from '../types/antima';
+import {
+  MIN_PASSWORD_LENGTH,
+  STAFF_RESET_CODE_TTL_MS,
+  StaffEmailStatus,
+  activateInitialAccountPassword,
+  authenticatePortalLogin,
+  generateOneTimeResetCode,
+  generateRecoveryKey,
+  generateSalt,
+  getAccountEmailStatus,
+  hashSecret,
+  normalizeCode,
+  normalizeEmail,
+  resetOwnerPasswordWithRecovery,
+  resetStaffPasswordWithResetCode,
+  sanitizeAndMergeStaffAccounts,
+  validateSessionAgainstAccounts,
+} from '../utils/auth';
 
-export interface StaffAuthState {
-  loading: boolean;
-  configured: boolean;
-  ownerRegistered: boolean;
-  authenticated: boolean;
-  email: string | null;
-  username: string | null;
-  role: StaffRole | null;
-  adminEmailHint: string;
+export type { StaffEmailStatus };
+
+export interface EnquiryInput {
+  customerName: string;
+  phone: string;
+  requiredService: string;
+  tradition: string;
+  location: string;
+  preferredDateTime?: string;
+  notes?: string;
 }
 
 interface AppContextValue {
@@ -44,75 +61,130 @@ interface AppContextValue {
   preselectedService: string | null;
   setPreselectedService: (service: string | null) => void;
   services: ServiceItem[];
-  updateServiceDescription: (serviceId: string, enDescription: string) => void;
+  updateServiceDescription: (serviceId: string, enDescription: string, knDescription?: string) => void;
   gallery: GalleryItem[];
   addGalleryItem: (item: Omit<GalleryItem, 'id'>) => void;
+  removeGalleryItem: (id: string) => void;
   enquiries: EnquiryItem[];
-  enquiriesLoading: boolean;
-  loadAdminEnquiries: () => Promise<void>;
-  deletedEnquiries: DeletedEnquiryItem[];
-  deletedEnquiriesLoading: boolean;
-  loadDeletedEnquiries: () => Promise<void>;
-  deleteCompletedEnquiry: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  restoreDeletedEnquiry: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  permanentlyDeleteEnquiry: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  ownerNotifications: OwnerNotificationItem[];
-  unreadNotificationsCount: number;
-  loadOwnerNotifications: () => Promise<void>;
-  markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
-  retryFailedNotification: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  addEnquiry: (input: {
-    customerName: string;
-    phone: string;
-    requiredService: string;
-    tradition: string;
-    location: string;
-    preferredDateTime?: string;
-    notes?: string;
-    whatsappConsent?: boolean;
-    source?: 'quick_support' | 'service_booking';
-  }) => Promise<EnquirySubmissionResult>;
-  updateEnquiryStatus: (id: string, status: EnquiryStatus) => Promise<boolean>;
+  addEnquiry: (input: EnquiryInput) => { enquiry: EnquiryItem; whatsappUrl: string };
+  updateEnquiryStatus: (id: string, status: EnquiryStatus) => void;
   contact: ContactSettings;
   updateContact: (next: ContactSettings) => void;
-  staffAuth: StaffAuthState;
-  checkStaffStatus: () => Promise<void>;
+  staffAccounts: StaffAccount[];
+  currentStaff: StaffSession | null;
+  checkStaffEmailStatus: (email: string, expectedRole?: StaffRole) => StaffEmailStatus;
+  hasOwnerRecoveryKey: (email: string) => boolean;
   setupStaffPassword: (
     email: string,
-    password: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+    password: string,
+    portalRole: StaffRole
+  ) => Promise<{ ok: boolean; error?: string; recoveryKey?: string }>;
   loginStaff: (
     email: string,
-    password: string
+    password: string,
+    portalRole: StaffRole
   ) => Promise<{ ok: boolean; error?: string }>;
-  registerOwner: (input: {
-    token: string;
-    username: string;
+  recoverOwnerPassword: (input: {
     email: string;
-    password: string;
+    recoveryKey?: string;
+    helplineVerification?: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error?: string; newRecoveryKey?: string }>;
+  recoverStaffPassword: (input: {
+    email: string;
+    resetCode: string;
+    newPassword: string;
   }) => Promise<{ ok: boolean; error?: string }>;
-  loginOwner: (
-    identifier: string,
-    password: string
-  ) => Promise<{ ok: boolean; error?: string }>;
-  requestOwnerPasswordReset: (
-    email: string
-  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  resetOwnerPassword: (
-    token: string,
+  logoutStaff: () => void;
+  addStaffAccount: (input: {
+    name: string;
+    email: string;
+    role: StaffRole;
+    password?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  resetStaffPassword: (
+    accountId: string,
     newPassword: string
-  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  logoutStaff: () => Promise<void>;
+  ) => Promise<{ ok: boolean; error?: string }>;
+  issueStaffResetCode: (
+    accountId: string
+  ) => Promise<{ ok: boolean; error?: string; resetCode?: string; expiresAt?: number }>;
+  regenerateOwnerRecoveryKey: () => Promise<{
+    ok: boolean;
+    error?: string;
+    recoveryKey?: string;
+  }>;
+  removeStaffAccount: (accountId: string) => { ok: boolean; error?: string };
 }
 
 const STORAGE_KEYS = {
   lang: 'antima_yatre_lang_v1',
   services: 'antima_yatre_services_v1',
   gallery: 'antima_yatre_gallery_v1',
-  legacyEnquiries: 'antima_yatre_enquiries_v1',
+  enquiries: 'antima_yatre_enquiries_v1',
   contact: 'antima_yatre_contact_v1',
+  staffAccounts: 'antima_yatre_staff_accounts_v1',
+  staffSession: 'antima_yatre_staff_session_v1',
 };
+
+const DEFAULT_ENQUIRIES: EnquiryItem[] = [
+  {
+    id: '#AY-2045',
+    customerName: 'Raghavendra Rao',
+    phone: '+91 98450 21490',
+    requiredService: 'Complete Last-Rites Package',
+    tradition: 'South Indian',
+    location: 'Jayanagar 4th Block, Bengaluru',
+    preferredDateTime: '2025-05-12T08:30',
+    notes: 'Kannada-speaking Smartha Purohit and floral Pallakki requested.',
+    status: 'Pending Call',
+    createdAt: 'Today, 07:45 AM',
+  },
+  {
+    id: '#AY-2044',
+    customerName: 'Ananya Sharma',
+    phone: '+91 99001 64812',
+    requiredService: 'North Indian Pandith Ji',
+    tradition: 'North Indian',
+    location: 'Whitefield, Bengaluru',
+    preferredDateTime: '2025-05-12T10:00',
+    notes: 'Requires North Indian Pooja Samagri kit and electric crematorium slot.',
+    status: 'Coordinator Assigned',
+    createdAt: 'Today, 06:20 AM',
+  },
+  {
+    id: '#AY-2043',
+    customerName: 'Suresh Gowda',
+    phone: '+91 97412 88530',
+    requiredService: 'Freezer Box',
+    tradition: 'South Indian',
+    location: 'Malleswaram, Bengaluru',
+    notes: 'Family arriving from Mysuru by evening; glass-top freezer box delivered.',
+    status: 'In Progress',
+    createdAt: 'Yesterday, 09:15 PM',
+  },
+];
+
+const DEFAULT_STAFF_ACCOUNTS: StaffAccount[] = [
+  {
+    id: 'staff-owner',
+    name: 'ANTIMA YATRE Owner',
+    email: 'owner@antimayatre.in',
+    role: 'owner',
+    passwordHash: null,
+    salt: null,
+    createdAt: 'Default Owner Account',
+  },
+  {
+    id: 'staff-dhananjaya',
+    name: 'Dhananjaya M R',
+    email: 'dhananjaya.m.r479@gmail.com',
+    role: 'staff',
+    passwordHash: null,
+    salt: null,
+    createdAt: 'Pre-registered Coordinator',
+  },
+];
 
 const ROUTE_PATH_MAP: Record<PageRoute, string> = {
   home: '/',
@@ -122,20 +194,10 @@ const ROUTE_PATH_MAP: Record<PageRoute, string> = {
   gallery: '/gallery',
   contact: '/contact',
   staff: '/admin',
-  'owner-register': '/owner/register',
-  'owner-login': '/owner/login',
-  'owner-dashboard': '/owner/dashboard',
 };
 
-function mapPathToRoute(pathname: string): PageRoute {
-  const parts = pathname.replace(/^\/+|\/+$/g, '').toLowerCase().split('/').filter(Boolean);
-  if (parts.length === 0) return 'home';
-  if (parts[0] === 'owner') {
-    if (parts[1] === 'register') return 'owner-register';
-    if (parts[1] === 'login') return 'owner-login';
-    return 'owner-dashboard';
-  }
-  switch (parts[0]) {
+function mapSegmentToRoute(segment: string): PageRoute {
+  switch (segment.toLowerCase()) {
     case 'about':
       return 'about';
     case 'services':
@@ -148,6 +210,7 @@ function mapPathToRoute(pathname: string): PageRoute {
       return 'contact';
     case 'admin':
     case 'staff':
+    case 'owner':
       return 'staff';
     default:
       return 'home';
@@ -155,18 +218,18 @@ function mapPathToRoute(pathname: string): PageRoute {
 }
 
 function parseRouteFromLocation(): PageRoute {
-  const pathname = window.location.pathname;
-  if (pathname && pathname !== '/') {
-    return mapPathToRoute(pathname);
+  const pathSeg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || '';
+  if (pathSeg) {
+    return mapSegmentToRoute(pathSeg);
   }
-  const hashPath = window.location.hash.replace(/^#\/?/, '').split('#')[0] || '';
-  if (hashPath) {
-    return mapPathToRoute(hashPath);
+  const hashSeg = window.location.hash.replace(/^#\/?/, '').split('#')[0].split('/')[0] || '';
+  if (hashSeg) {
+    return mapSegmentToRoute(hashSeg);
   }
   return 'home';
 }
 
-function loadFromStorage<T>(key: string, fallback: T): T {
+function loadFromLocalStorage<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
@@ -176,24 +239,127 @@ function loadFromStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function readLatestStaffAccounts(): StaffAccount[] {
+  const raw = loadFromLocalStorage<unknown>(STORAGE_KEYS.staffAccounts, null);
+  return sanitizeAndMergeStaffAccounts(raw, DEFAULT_STAFF_ACCOUNTS);
+}
+
+function writeStaffAccountsSync(accounts: StaffAccount[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.staffAccounts, JSON.stringify(accounts));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadRawSessionFromStorage(): StaffSession | null {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEYS.staffSession);
+    if (!raw) return null;
+    return JSON.parse(raw) as StaffSession;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionSync(session: StaffSession | null): void {
+  try {
+    if (session) {
+      sessionStorage.setItem(STORAGE_KEYS.staffSession, JSON.stringify(session));
+    } else {
+      sessionStorage.removeItem(STORAGE_KEYS.staffSession);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function formatTelHref(phone: string): string {
+  return `tel:${phone.replace(/[^\d+]/g, '')}`;
+}
+
+export function formatWhatsAppHref(phone: string, text?: string): string {
+  const digits = phone.replace(/[^\d]/g, '') || '916360558941';
+  if (!text) {
+    return `https://wa.me/${digits}`;
+  }
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+export function buildEnquiryWhatsAppMessage(enquiry: EnquiryItem): string {
+  const lines = [
+    'Namaste ANTIMA YATRE Team,',
+    `New Funeral & Last-Rites Enquiry (${enquiry.id})`,
+    '',
+    `Name: ${enquiry.customerName}`,
+    `Phone: ${enquiry.phone}`,
+    `Service: ${enquiry.requiredService}`,
+    `Tradition: ${enquiry.tradition}`,
+    `Bengaluru Area: ${enquiry.location}`,
+  ];
+  if (enquiry.preferredDateTime) {
+    lines.push(`Preferred Date & Time: ${enquiry.preferredDateTime.replace('T', ' ')}`);
+  }
+  if (enquiry.notes) {
+    lines.push(`Additional Notes: ${enquiry.notes}`);
+  }
+  lines.push('', 'Please coordinate with us at the earliest.');
+  return lines.join('\n');
+}
+
+export function openExternalLink(url: string): void {
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  } catch {
+    // Fallback CTA link remains visible inside the confirmation UI
+  }
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) {
+    return true;
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<Language>(() =>
-    loadFromStorage<Language>(STORAGE_KEYS.lang, 'en')
+    loadFromLocalStorage<Language>(STORAGE_KEYS.lang, 'en')
   );
   const [route, setRoute] = useState<PageRoute>(() => parseRouteFromLocation());
   const [preselectedService, setPreselectedService] = useState<string | null>(null);
+
   const [services, setServices] = useState<ServiceItem[]>(() => {
-    const stored = loadFromStorage<ServiceItem[]>(STORAGE_KEYS.services, INITIAL_SERVICES);
+    const stored = loadFromLocalStorage<ServiceItem[]>(STORAGE_KEYS.services, INITIAL_SERVICES);
     const storedById = new Map(stored.map((item) => [item.id, item]));
     return INITIAL_SERVICES.map((initial) => {
       const saved = storedById.get(initial.id);
       return saved ? { ...saved, image: initial.image } : initial;
     });
   });
+
   const [gallery, setGallery] = useState<GalleryItem[]>(() => {
-    const stored = loadFromStorage<GalleryItem[]>(STORAGE_KEYS.gallery, INITIAL_GALLERY).filter(
+    const stored = loadFromLocalStorage<GalleryItem[]>(STORAGE_KEYS.gallery, INITIAL_GALLERY).filter(
       (item) => item.id !== 'gal-2'
     );
     const initialById = new Map(INITIAL_GALLERY.map((item) => [item.id, item]));
@@ -202,37 +368,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return initial ? { ...item, image: initial.image } : item;
     });
   });
-  const [enquiries, setEnquiries] = useState<EnquiryItem[]>([]);
-  const [enquiriesLoading, setEnquiriesLoading] = useState(false);
-  const [deletedEnquiries, setDeletedEnquiries] = useState<DeletedEnquiryItem[]>([]);
-  const [deletedEnquiriesLoading, setDeletedEnquiriesLoading] = useState(false);
-  const [ownerNotifications, setOwnerNotifications] = useState<OwnerNotificationItem[]>([]);
-  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
-  const [contact, setContact] = useState<ContactSettings>(() =>
-    loadFromStorage<ContactSettings>(STORAGE_KEYS.contact, INITIAL_CONTACT)
-  );
 
-  // Staff auth token is held strictly in JS memory (never localStorage/sessionStorage).
-  // Server-issued HttpOnly cookie maintains login across page reloads.
-  const staffTokenRef = useRef<string | null>(null);
-  const [staffAuth, setStaffAuth] = useState<StaffAuthState>({
-    loading: true,
-    configured: true,
-    ownerRegistered: false,
-    authenticated: false,
-    email: null,
-    username: null,
-    role: null,
-    adminEmailHint: 'dhananjaya.m.r479@gmail.com',
+  const [enquiries, setEnquiries] = useState<EnquiryItem[]>(() => {
+    const stored = loadFromLocalStorage<EnquiryItem[] | null>(STORAGE_KEYS.enquiries, null);
+    return Array.isArray(stored) ? stored : DEFAULT_ENQUIRIES;
   });
 
-  // Remove any legacy unauthenticated customer enquiries cached in localStorage
+  const [contact, setContact] = useState<ContactSettings>(() =>
+    loadFromLocalStorage<ContactSettings>(STORAGE_KEYS.contact, INITIAL_CONTACT)
+  );
+
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>(() =>
+    readLatestStaffAccounts()
+  );
+
+  const [currentStaff, setCurrentStaff] = useState<StaffSession | null>(() => {
+    const accounts = readLatestStaffAccounts();
+    const rawSession = loadRawSessionFromStorage();
+    return validateSessionAgainstAccounts(rawSession, accounts);
+  });
+
+  // Sync session validity whenever staffAccounts change (including password rotation or expiry)
   useEffect(() => {
-    try {
-      localStorage.removeItem(STORAGE_KEYS.legacyEnquiries);
-    } catch {
-      // ignore
+    if (!currentStaff) return;
+    const validated = validateSessionAgainstAccounts(currentStaff, staffAccounts);
+    if (!validated) {
+      setCurrentStaff(null);
+      writeSessionSync(null);
+    } else if (
+      validated.name !== currentStaff.name ||
+      validated.email !== currentStaff.email ||
+      validated.role !== currentStaff.role
+    ) {
+      setCurrentStaff(validated);
+      writeSessionSync(validated);
     }
+  }, [staffAccounts, currentStaff]);
+
+  // Cross-tab localStorage synchronization so staff updates & new enquiries appear immediately
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEYS.staffAccounts) {
+        setStaffAccounts(readLatestStaffAccounts());
+      } else if (event.key === STORAGE_KEYS.enquiries) {
+        const stored = loadFromLocalStorage<EnquiryItem[] | null>(STORAGE_KEYS.enquiries, null);
+        if (Array.isArray(stored)) {
+          setEnquiries(stored);
+        }
+      } else if (event.key === STORAGE_KEYS.contact) {
+        setContact(loadFromLocalStorage<ContactSettings>(STORAGE_KEYS.contact, INITIAL_CONTACT));
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
   useEffect(() => {
@@ -261,11 +449,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEYS.enquiries, JSON.stringify(enquiries));
+    } catch {
+      // ignore
+    }
+  }, [enquiries]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEYS.contact, JSON.stringify(contact));
     } catch {
       // ignore
     }
   }, [contact]);
+
+  useEffect(() => {
+    writeStaffAccountsSync(staffAccounts);
+  }, [staffAccounts]);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -279,411 +479,348 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  const buildAuthHeaders = useCallback((includeJson = false): Record<string, string> => {
-    const headers: Record<string, string> = {
-      'X-Requested-With': 'XMLHttpRequest',
-    };
-    if (includeJson) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (staffTokenRef.current) {
-      headers.Authorization = `Bearer ${staffTokenRef.current}`;
-    }
-    return headers;
+  const commitAccountsUpdate = useCallback((nextAccounts: StaffAccount[]) => {
+    writeStaffAccountsSync(nextAccounts);
+    setStaffAccounts(nextAccounts);
   }, []);
 
-  const checkStaffStatus = useCallback(async () => {
-    setStaffAuth((prev) => ({ ...prev, loading: true }));
-    try {
-      const res = await fetch('/api/admin/status', {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
-      if (!res.ok) {
-        setStaffAuth({
-          loading: false,
-          configured: true,
-          ownerRegistered: false,
-          authenticated: false,
-          email: null,
-          username: null,
-          role: null,
-          adminEmailHint: 'dhananjaya.m.r479@gmail.com',
-        });
-        return;
-      }
-      const data = await res.json();
-      setStaffAuth({
-        loading: false,
-        configured: Boolean(data.configured),
-        ownerRegistered: Boolean(data.ownerRegistered),
-        authenticated: Boolean(data.authenticated),
-        email: typeof data.email === 'string' ? data.email : null,
-        username: typeof data.username === 'string' ? data.username : null,
-        role: data.role === 'owner' || data.role === 'staff' ? data.role : null,
-        adminEmailHint:
-          typeof data.adminEmailHint === 'string'
-            ? data.adminEmailHint
-            : 'dhananjaya.m.r479@gmail.com',
-      });
-    } catch {
-      setStaffAuth((prev) => ({
-        ...prev,
-        loading: false,
-        authenticated: false,
-        email: null,
-        username: null,
-        role: null,
-      }));
-    }
-  }, [buildAuthHeaders]);
+  const persistSession = useCallback((session: StaffSession) => {
+    writeSessionSync(session);
+    setCurrentStaff(session);
+  }, []);
 
-  const loadAdminEnquiries = useCallback(async () => {
-    setEnquiriesLoading(true);
-    try {
-      const res = await fetch('/api/admin/enquiries', {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
-      if (res.status === 401) {
-        staffTokenRef.current = null;
-        setEnquiries([]);
-        setDeletedEnquiries([]);
-        setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null, role: null }));
-        return;
-      }
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.enquiries)) {
-          setEnquiries(data.enquiries);
-        }
-      }
-    } finally {
-      setEnquiriesLoading(false);
-    }
-  }, [buildAuthHeaders]);
-
-  const loadDeletedEnquiries = useCallback(async () => {
-    setDeletedEnquiriesLoading(true);
-    try {
-      const res = await fetch('/api/admin/deleted-enquiries', {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
-      if (res.status === 401) {
-        staffTokenRef.current = null;
-        setEnquiries([]);
-        setDeletedEnquiries([]);
-        setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null, role: null }));
-        return;
-      }
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.deletedEnquiries)) {
-          setDeletedEnquiries(data.deletedEnquiries);
-        }
-      }
-    } finally {
-      setDeletedEnquiriesLoading(false);
-    }
-  }, [buildAuthHeaders]);
-
-  const deleteCompletedEnquiry = useCallback(
-    async (id: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          credentials: 'include',
-          headers: buildAuthHeaders(false),
-        });
-        if (res.status === 401) {
-          staffTokenRef.current = null;
-          setEnquiries([]);
-          setDeletedEnquiries([]);
-          setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null, role: null }));
-          return { ok: false, error: 'Authentication required.' };
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not delete enquiry.' };
-        }
-        setEnquiries((prev) => prev.filter((item) => item.id !== id));
-        if (data.deleted) {
-          setDeletedEnquiries((prev) => [data.deleted, ...prev.filter((d) => d.id !== id)]);
-        }
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
-      }
+  const checkStaffEmailStatus = useCallback(
+    (email: string, expectedRole?: StaffRole): StaffEmailStatus => {
+      return getAccountEmailStatus(staffAccounts, email, expectedRole);
     },
-    [buildAuthHeaders]
+    [staffAccounts]
   );
 
-  const restoreDeletedEnquiry = useCallback(
-    async (id: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch(`/api/admin/deleted-enquiries/${encodeURIComponent(id)}/restore`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(false),
-        });
-        if (res.status === 401) {
-          staffTokenRef.current = null;
-          setEnquiries([]);
-          setDeletedEnquiries([]);
-          setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null, role: null }));
-          return { ok: false, error: 'Authentication required.' };
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not restore enquiry.' };
-        }
-        setDeletedEnquiries((prev) => prev.filter((item) => item.id !== id));
-        if (data.enquiry) {
-          setEnquiries((prev) => [data.enquiry, ...prev.filter((e) => e.id !== id)]);
-        }
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
-      }
+  const hasOwnerRecoveryKey = useCallback(
+    (email: string): boolean => {
+      const normalized = normalizeEmail(email);
+      const account = staffAccounts.find(
+        (acc) => normalizeEmail(acc.email) === normalized && acc.role === 'owner'
+      );
+      return Boolean(account?.recoveryKeyHash && account?.recoveryKeySalt);
     },
-    [buildAuthHeaders]
-  );
-
-  const permanentlyDeleteEnquiry = useCallback(
-    async (id: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch(
-          `/api/admin/deleted-enquiries/${encodeURIComponent(id)}/permanent`,
-          {
-            method: 'DELETE',
-            credentials: 'include',
-            headers: buildAuthHeaders(false),
-          }
-        );
-        if (res.status === 401) {
-          staffTokenRef.current = null;
-          setEnquiries([]);
-          setDeletedEnquiries([]);
-          setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null, role: null }));
-          return { ok: false, error: 'Authentication required.' };
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not permanently delete enquiry.' };
-        }
-        setDeletedEnquiries((prev) => prev.filter((item) => item.id !== id));
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
-      }
-    },
-    [buildAuthHeaders]
+    [staffAccounts]
   );
 
   const setupStaffPassword = useCallback(
-    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch('/api/admin/setup', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({ email, password }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not configure staff password.' };
-        }
-        if (typeof data.token === 'string') {
-          staffTokenRef.current = data.token;
-        }
-        setStaffAuth((prev) => ({
-          ...prev,
-          loading: false,
-          configured: true,
-          authenticated: true,
-          email: data.email || email.trim().toLowerCase(),
-          role: data.role === 'owner' || data.role === 'staff' ? data.role : 'owner',
-        }));
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
+    async (
+      email: string,
+      password: string,
+      portalRole: StaffRole
+    ): Promise<{ ok: boolean; error?: string; recoveryKey?: string }> => {
+      const latestAccounts = readLatestStaffAccounts();
+      const result = await activateInitialAccountPassword({
+        accounts: latestAccounts,
+        email,
+        password,
+        portalRole,
+      });
+
+      if (!result.ok || !result.updatedAccount || !result.session) {
+        return { ok: false, error: result.error || 'Could not activate account.' };
       }
+
+      const nextAccounts = latestAccounts.map((item) =>
+        item.id === result.updatedAccount!.id ? result.updatedAccount! : item
+      );
+      commitAccountsUpdate(nextAccounts);
+      persistSession(result.session);
+      return { ok: true, recoveryKey: result.recoveryKey };
     },
-    [buildAuthHeaders]
+    [commitAccountsUpdate, persistSession]
   );
 
   const loginStaff = useCallback(
-    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch('/api/admin/login', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({ email, password }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Invalid staff email or password.' };
-        }
-        if (typeof data.token === 'string') {
-          staffTokenRef.current = data.token;
-        }
-        setStaffAuth((prev) => ({
-          ...prev,
-          loading: false,
-          configured: true,
-          authenticated: true,
-          email: data.email || email.trim().toLowerCase(),
-          role: data.role === 'owner' || data.role === 'staff' ? data.role : 'owner',
-        }));
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Unable to sign in right now. Please try again.' };
-      }
-    },
-    [buildAuthHeaders]
-  );
-
-  const registerOwner = useCallback(
-    async (input: {
-      token: string;
-      username: string;
-      email: string;
-      password: string;
-    }): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch('/api/owner/register', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify(input),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not complete owner registration.' };
-        }
-        if (typeof data.token === 'string') {
-          staffTokenRef.current = data.token;
-        }
-        setStaffAuth((prev) => ({
-          ...prev,
-          loading: false,
-          ownerRegistered: true,
-          authenticated: true,
-          email: data.email || input.email.trim().toLowerCase(),
-          username: data.username || input.username.trim(),
-          role: 'owner',
-        }));
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
-      }
-    },
-    [buildAuthHeaders]
-  );
-
-  const loginOwner = useCallback(
-    async (identifier: string, password: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch('/api/owner/login', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({ identifier, password }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Invalid owner credentials.' };
-        }
-        if (typeof data.token === 'string') {
-          staffTokenRef.current = data.token;
-        }
-        setStaffAuth((prev) => ({
-          ...prev,
-          loading: false,
-          ownerRegistered: true,
-          authenticated: true,
-          email: data.email || null,
-          username: data.username || null,
-          role: 'owner',
-        }));
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Unable to sign in right now. Please try again.' };
-      }
-    },
-    [buildAuthHeaders]
-  );
-
-  const requestOwnerPasswordReset = useCallback(
-    async (email: string): Promise<{ ok: boolean; message?: string; error?: string }> => {
-      try {
-        const res = await fetch('/api/owner/forgot-password', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({ email }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not process reset request.' };
-        }
-        return { ok: true, message: data.message };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
-      }
-    },
-    [buildAuthHeaders]
-  );
-
-  const resetOwnerPassword = useCallback(
     async (
-      token: string,
-      newPassword: string
-    ): Promise<{ ok: boolean; message?: string; error?: string }> => {
-      try {
-        const res = await fetch('/api/owner/reset-password', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({ token, newPassword }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not reset password.' };
-        }
-        return { ok: true, message: data.message };
-      } catch {
-        return { ok: false, error: 'Network error. Please try again.' };
+      email: string,
+      password: string,
+      portalRole: StaffRole
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const latestAccounts = readLatestStaffAccounts();
+      // Keep React state reconciled with latest browser storage
+      setStaffAccounts(latestAccounts);
+
+      const result = await authenticatePortalLogin({
+        accounts: latestAccounts,
+        email,
+        password,
+        portalRole,
+      });
+
+      if (!result.ok || !result.session) {
+        return { ok: false, error: result.error || 'Authentication failed.' };
       }
+
+      persistSession(result.session);
+      return { ok: true };
     },
-    [buildAuthHeaders]
+    [persistSession]
   );
 
-  const logoutStaff = useCallback(async () => {
-    try {
-      await fetch('/api/owner/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
+  const recoverOwnerPassword = useCallback(
+    async (input: {
+      email: string;
+      recoveryKey?: string;
+      helplineVerification?: string;
+      newPassword: string;
+    }): Promise<{ ok: boolean; error?: string; newRecoveryKey?: string }> => {
+      const latestAccounts = readLatestStaffAccounts();
+      const result = await resetOwnerPasswordWithRecovery({
+        accounts: latestAccounts,
+        email: input.email,
+        recoveryKey: input.recoveryKey,
+        helplineVerification: input.helplineVerification,
+        configuredHelpline: contact.helplineNumber,
+        newPassword: input.newPassword,
       });
-    } finally {
-      staffTokenRef.current = null;
-      setEnquiries([]);
-      setDeletedEnquiries([]);
-      setStaffAuth((prev) => ({
-        ...prev,
-        authenticated: false,
-        email: null,
-        username: null,
-        role: null,
-      }));
+
+      if (!result.ok || !result.updatedAccount) {
+        return { ok: false, error: result.error || 'Could not reset owner password.' };
+      }
+
+      const nextAccounts = latestAccounts.map((item) =>
+        item.id === result.updatedAccount!.id ? result.updatedAccount! : item
+      );
+      commitAccountsUpdate(nextAccounts);
+      return { ok: true, newRecoveryKey: result.newRecoveryKey };
+    },
+    [commitAccountsUpdate, contact.helplineNumber]
+  );
+
+  const recoverStaffPassword = useCallback(
+    async (input: {
+      email: string;
+      resetCode: string;
+      newPassword: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const latestAccounts = readLatestStaffAccounts();
+      const result = await resetStaffPasswordWithResetCode({
+        accounts: latestAccounts,
+        email: input.email,
+        resetCode: input.resetCode,
+        newPassword: input.newPassword,
+      });
+
+      if (!result.ok || !result.updatedAccount) {
+        return { ok: false, error: result.error || 'Could not reset staff password.' };
+      }
+
+      const nextAccounts = latestAccounts.map((item) =>
+        item.id === result.updatedAccount!.id ? result.updatedAccount! : item
+      );
+      commitAccountsUpdate(nextAccounts);
+      return { ok: true };
+    },
+    [commitAccountsUpdate]
+  );
+
+  const logoutStaff = useCallback(() => {
+    writeSessionSync(null);
+    setCurrentStaff(null);
+  }, []);
+
+  const addStaffAccount = useCallback(
+    async (input: {
+      name: string;
+      email: string;
+      role: StaffRole;
+      password?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (currentStaff?.role !== 'owner') {
+        return { ok: false, error: 'Only the Owner account can manage staff members.' };
+      }
+      const latestAccounts = readLatestStaffAccounts();
+      const cleanName = input.name.trim();
+      const cleanEmail = normalizeEmail(input.email);
+      if (!cleanName) {
+        return { ok: false, error: 'Please enter the staff member name.' };
+      }
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return { ok: false, error: 'Please enter a valid email address.' };
+      }
+      if (latestAccounts.some((acc) => normalizeEmail(acc.email) === cleanEmail)) {
+        return { ok: false, error: 'An account with this email is already registered.' };
+      }
+
+      let salt: string | null = null;
+      let passwordHash: string | null = null;
+      const rawPassword = input.password || '';
+      if (rawPassword.length > 0) {
+        if (rawPassword.length < MIN_PASSWORD_LENGTH) {
+          return {
+            ok: false,
+            error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+          };
+        }
+        salt = generateSalt();
+        passwordHash = await hashSecret(rawPassword, salt);
+      }
+
+      const nowLabel = new Date().toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+
+      const newAccount: StaffAccount = {
+        id: `staff-${Date.now()}`,
+        name: cleanName,
+        email: cleanEmail,
+        role: input.role,
+        passwordHash,
+        salt,
+        createdAt: `Added ${nowLabel}`,
+      };
+
+      commitAccountsUpdate([...latestAccounts, newAccount]);
+      return { ok: true };
+    },
+    [currentStaff, commitAccountsUpdate]
+  );
+
+  const resetStaffPassword = useCallback(
+    async (accountId: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
+      if (currentStaff?.role !== 'owner') {
+        return { ok: false, error: 'Only the Owner account can reset staff passwords.' };
+      }
+      if (newPassword.length < MIN_PASSWORD_LENGTH) {
+        return {
+          ok: false,
+          error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+        };
+      }
+      const latestAccounts = readLatestStaffAccounts();
+      const target = latestAccounts.find((acc) => acc.id === accountId);
+      if (!target) {
+        return { ok: false, error: 'Staff account not found.' };
+      }
+      const salt = generateSalt();
+      const passwordHash = await hashSecret(newPassword, salt);
+      const updatedAccount: StaffAccount = {
+        ...target,
+        salt,
+        passwordHash,
+        resetCodeHash: null,
+        resetCodeSalt: null,
+        resetCodeExpiresAt: null,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextAccounts = latestAccounts.map((acc) =>
+        acc.id === accountId ? updatedAccount : acc
+      );
+      commitAccountsUpdate(nextAccounts);
+
+      // If Owner updated their own password, refresh their session passwordVersion so they stay signed in
+      if (currentStaff.id === accountId) {
+        persistSession({
+          ...currentStaff,
+          passwordVersion: salt,
+        });
+      }
+      return { ok: true };
+    },
+    [currentStaff, commitAccountsUpdate, persistSession]
+  );
+
+  const issueStaffResetCode = useCallback(
+    async (
+      accountId: string
+    ): Promise<{ ok: boolean; error?: string; resetCode?: string; expiresAt?: number }> => {
+      if (currentStaff?.role !== 'owner') {
+        return { ok: false, error: 'Only the Owner account can generate reset codes.' };
+      }
+      const latestAccounts = readLatestStaffAccounts();
+      const target = latestAccounts.find((acc) => acc.id === accountId);
+      if (!target) {
+        return { ok: false, error: 'Staff account not found.' };
+      }
+      if (target.role !== 'staff') {
+        return {
+          ok: false,
+          error: 'One-time reset codes are issued for Staff Coordinator accounts. Use Owner Recovery Key for Owner accounts.',
+        };
+      }
+
+      const resetCode = generateOneTimeResetCode();
+      const resetCodeSalt = generateSalt();
+      const resetCodeHash = await hashSecret(normalizeCode(resetCode), resetCodeSalt);
+      const expiresAt = Date.now() + STAFF_RESET_CODE_TTL_MS;
+
+      const nextAccounts = latestAccounts.map((acc) =>
+        acc.id === accountId
+          ? {
+              ...acc,
+              resetCodeHash,
+              resetCodeSalt,
+              resetCodeExpiresAt: expiresAt,
+            }
+          : acc
+      );
+      commitAccountsUpdate(nextAccounts);
+      return { ok: true, resetCode, expiresAt };
+    },
+    [currentStaff, commitAccountsUpdate]
+  );
+
+  const regenerateOwnerRecoveryKey = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    recoveryKey?: string;
+  }> => {
+    if (currentStaff?.role !== 'owner') {
+      return { ok: false, error: 'Only the Owner account can rotate the Owner Recovery Key.' };
     }
-  }, [buildAuthHeaders]);
+    const latestAccounts = readLatestStaffAccounts();
+    const target = latestAccounts.find((acc) => acc.id === currentStaff.id);
+    if (!target) {
+      return { ok: false, error: 'Owner account not found.' };
+    }
+
+    const recoveryKey = generateRecoveryKey();
+    const recoveryKeySalt = generateSalt();
+    const recoveryKeyHash = await hashSecret(normalizeCode(recoveryKey), recoveryKeySalt);
+
+    const nextAccounts = latestAccounts.map((acc) =>
+      acc.id === target.id
+        ? {
+            ...acc,
+            recoveryKeySalt,
+            recoveryKeyHash,
+            updatedAt: new Date().toISOString(),
+          }
+        : acc
+    );
+    commitAccountsUpdate(nextAccounts);
+    return { ok: true, recoveryKey };
+  }, [currentStaff, commitAccountsUpdate]);
+
+  const removeStaffAccount = useCallback(
+    (accountId: string): { ok: boolean; error?: string } => {
+      if (currentStaff?.role !== 'owner') {
+        return { ok: false, error: 'Only the Owner account can remove staff members.' };
+      }
+      if (currentStaff.id === accountId) {
+        return { ok: false, error: 'You cannot remove the currently signed-in account.' };
+      }
+      const latestAccounts = readLatestStaffAccounts();
+      const target = latestAccounts.find((acc) => acc.id === accountId);
+      if (!target) {
+        return { ok: false, error: 'Staff account not found.' };
+      }
+      const ownerCount = latestAccounts.filter((acc) => acc.role === 'owner').length;
+      if (target.role === 'owner' && ownerCount <= 1) {
+        return { ok: false, error: 'At least one Owner account must remain active.' };
+      }
+      commitAccountsUpdate(latestAccounts.filter((acc) => acc.id !== accountId));
+      return { ok: true };
+    },
+    [currentStaff, commitAccountsUpdate]
+  );
 
   const setLang = (nextLang: Language) => {
     setLangState(nextLang);
@@ -713,11 +850,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateServiceDescription = (serviceId: string, enDescription: string) => {
+  const updateServiceDescription = (
+    serviceId: string,
+    enDescription: string,
+    knDescription?: string
+  ) => {
     setServices((prev) =>
       prev.map((s) =>
         s.id === serviceId
-          ? { ...s, description: { ...s.description, en: enDescription } }
+          ? {
+              ...s,
+              description: {
+                en: enDescription,
+                kn: knDescription !== undefined ? knDescription : s.description.kn,
+              },
+            }
           : s
       )
     );
@@ -731,202 +878,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setGallery((prev) => [newItem, ...prev]);
   };
 
-  const loadOwnerNotifications = useCallback(async () => {
-    try {
-      const res = await fetch('/api/owner/notifications', {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.notifications)) {
-        setOwnerNotifications(data.notifications);
-      }
-      if (typeof data.unreadCount === 'number') {
-        setUnreadNotificationsCount(data.unreadCount);
-      }
-    } catch {
-      // ignore
-    }
-  }, [buildAuthHeaders]);
+  const removeGalleryItem = (id: string) => {
+    setGallery((prev) => prev.filter((item) => item.id !== id));
+  };
 
-  const markNotificationRead = useCallback(
-    async (id: string) => {
+  const addEnquiry = (input: EnquiryInput): { enquiry: EnquiryItem; whatsappUrl: string } => {
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const timestamp = new Date().toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    const newEnquiry: EnquiryItem = {
+      id: `#AY-${randomSuffix}`,
+      customerName: input.customerName.trim(),
+      phone: input.phone.trim(),
+      requiredService: input.requiredService,
+      tradition: input.tradition,
+      location: input.location.trim() || 'Bengaluru',
+      preferredDateTime: input.preferredDateTime?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+      status: 'Pending Call',
+      createdAt: timestamp,
+    };
+
+    setEnquiries((prev) => {
+      const updated = [newEnquiry, ...prev];
       try {
-        const res = await fetch(`/api/owner/notifications/${encodeURIComponent(id)}/read`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(false),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        setOwnerNotifications((prev) =>
-          prev.map((item) => (item.id === id ? { ...item, read: true } : item))
-        );
-        if (typeof data.unreadCount === 'number') {
-          setUnreadNotificationsCount(data.unreadCount);
-        }
+        localStorage.setItem(STORAGE_KEYS.enquiries, JSON.stringify(updated));
       } catch {
         // ignore
       }
-    },
-    [buildAuthHeaders]
-  );
-
-  const markAllNotificationsRead = useCallback(async () => {
-    try {
-      const res = await fetch('/api/owner/notifications/read-all', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
-      if (!res.ok) return;
-      setOwnerNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
-      setUnreadNotificationsCount(0);
-    } catch {
-      // ignore
-    }
-  }, [buildAuthHeaders]);
-
-  const retryFailedNotification = useCallback(
-    async (id: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch(`/api/owner/notifications/${encodeURIComponent(id)}/retry`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(false),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          return { ok: false, error: data.error || 'Could not retry WhatsApp notification.' };
-        }
-        if (data.notification) {
-          setOwnerNotifications((prev) =>
-            prev.map((item) => (item.id === id ? data.notification : item))
-          );
-        }
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error while retrying notification.' };
-      }
-    },
-    [buildAuthHeaders]
-  );
-
-  // Subscribe to real-time Owner SSE notifications when signed in as Owner
-  useEffect(() => {
-    if (!staffAuth.authenticated || staffAuth.role !== 'owner') {
-      setOwnerNotifications([]);
-      setUnreadNotificationsCount(0);
-      return;
-    }
-
-    loadOwnerNotifications();
-
-    const eventSource = new EventSource('/api/owner/notifications/stream', {
-      withCredentials: true,
+      return updated;
     });
 
-    eventSource.addEventListener('new_enquiry', (event) => {
-      try {
-        const notif = JSON.parse((event as MessageEvent).data) as OwnerNotificationItem;
-        setOwnerNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)]);
-        setUnreadNotificationsCount((prev) => prev + 1);
-        loadAdminEnquiries();
-      } catch {
-        // ignore malformed event
-      }
-    });
-
-    eventSource.addEventListener('notification_updated', (event) => {
-      try {
-        const notif = JSON.parse((event as MessageEvent).data) as OwnerNotificationItem;
-        setOwnerNotifications((prev) =>
-          prev.map((item) => (item.id === notif.id ? notif : item))
-        );
-      } catch {
-        // ignore malformed event
-      }
-    });
-
-    return () => {
-      eventSource.close();
-    };
-  }, [staffAuth.authenticated, staffAuth.role, loadOwnerNotifications, loadAdminEnquiries]);
-
-  const addEnquiry = async (input: {
-    customerName: string;
-    phone: string;
-    requiredService: string;
-    tradition: string;
-    location: string;
-    preferredDateTime?: string;
-    notes?: string;
-    whatsappConsent?: boolean;
-    source?: 'quick_support' | 'service_booking';
-  }): Promise<EnquirySubmissionResult> => {
-    const res = await fetch('/api/enquiries', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      body: JSON.stringify({
-        customerName: input.customerName.trim(),
-        phone: input.phone.trim(),
-        requiredService: input.requiredService,
-        tradition: input.tradition,
-        location: input.location.trim() || 'Bengaluru',
-        preferredDateTime: input.preferredDateTime,
-        notes: input.notes?.trim(),
-        whatsappConsent: input.whatsappConsent !== false,
-        source: input.source || 'service_booking',
-      }),
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Could not submit enquiry. Please call our 24/7 helpline.');
-    }
-
-    const data = await res.json();
-    return {
-      id: String(data.id),
-      requiredService: String(data.requiredService || input.requiredService),
-      businessContactNumber: String(data.businessContactNumber || '+91 99459 96631'),
-      notifications: data.notifications,
-    };
+    const message = buildEnquiryWhatsAppMessage(newEnquiry);
+    const whatsappUrl = formatWhatsAppHref(contact.whatsappNumber, message);
+    return { enquiry: newEnquiry, whatsappUrl };
   };
 
-  const updateEnquiryStatus = async (
-    id: string,
-    status: EnquiryStatus
-  ): Promise<boolean> => {
-    try {
-      const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: buildAuthHeaders(true),
-        body: JSON.stringify({ status }),
-      });
-      if (res.status === 401) {
-        staffTokenRef.current = null;
-        setEnquiries([]);
-        setStaffAuth((prev) => ({ ...prev, authenticated: false, email: null }));
-        return false;
-      }
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (data.enquiry) {
-        setEnquiries((prev) =>
-          prev.map((item) => (item.id === id ? data.enquiry : item))
-        );
-      }
-      return true;
-    } catch {
-      return false;
-    }
+  const updateEnquiryStatus = (id: string, status: EnquiryStatus) => {
+    setEnquiries((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status } : item))
+    );
   };
 
   const updateContact = (next: ContactSettings) => {
@@ -946,34 +943,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateServiceDescription,
         gallery,
         addGalleryItem,
+        removeGalleryItem,
         enquiries,
-        enquiriesLoading,
-        loadAdminEnquiries,
-        deletedEnquiries,
-        deletedEnquiriesLoading,
-        loadDeletedEnquiries,
-        deleteCompletedEnquiry,
-        restoreDeletedEnquiry,
-        permanentlyDeleteEnquiry,
-        ownerNotifications,
-        unreadNotificationsCount,
-        loadOwnerNotifications,
-        markNotificationRead,
-        markAllNotificationsRead,
-        retryFailedNotification,
         addEnquiry,
         updateEnquiryStatus,
         contact,
         updateContact,
-        staffAuth,
-        checkStaffStatus,
+        staffAccounts,
+        currentStaff,
+        checkStaffEmailStatus,
+        hasOwnerRecoveryKey,
         setupStaffPassword,
         loginStaff,
-        registerOwner,
-        loginOwner,
-        requestOwnerPasswordReset,
-        resetOwnerPassword,
+        recoverOwnerPassword,
+        recoverStaffPassword,
         logoutStaff,
+        addStaffAccount,
+        resetStaffPassword,
+        issueStaffResetCode,
+        regenerateOwnerRecoveryKey,
+        removeStaffAccount,
       }}
     >
       {children}
@@ -987,13 +976,4 @@ export function useApp(): AppContextValue {
     throw new Error('useApp must be used inside AppProvider');
   }
   return ctx;
-}
-
-export function formatTelHref(phone: string): string {
-  return `tel:${phone.replace(/[^\d+]/g, '')}`;
-}
-
-export function formatWhatsAppHref(phone: string): string {
-  const digits = phone.replace(/[^\d]/g, '');
-  return `https://wa.me/${digits}`;
 }

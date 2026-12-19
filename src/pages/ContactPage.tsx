@@ -3,6 +3,7 @@ import { CheckCircle2, MapPin, MessageCircle, Phone } from 'lucide-react';
 import {
   formatTelHref,
   formatWhatsAppHref,
+  openExternalLink,
   useApp,
 } from '../context/AppContext';
 
@@ -28,9 +29,7 @@ export const ContactPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedEnquiry, setConfirmedEnquiry] = useState<{
     id: string;
-    requiredService: string;
-    businessContactNumber: string;
-    customerWhatsAppStatus?: string;
+    whatsappUrl: string;
   } | null>(null);
 
   useEffect(() => {
@@ -40,7 +39,7 @@ export const ContactPage: React.FC = () => {
     }
   }, [preselectedService, setPreselectedService]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName.trim() || !phone.trim()) {
       setErrorMsg(
@@ -51,34 +50,22 @@ export const ContactPage: React.FC = () => {
       return;
     }
     setErrorMsg(null);
-    try {
-      const created = await addEnquiry({
-        customerName,
-        phone,
-        requiredService,
-        tradition: tradition.includes('North') ? 'North Indian' : 'South Indian',
-        location: location || 'Bengaluru',
-        preferredDateTime,
-        notes,
-      });
-      setConfirmedEnquiry({
-        id: created.id,
-        requiredService: created.requiredService,
-        businessContactNumber: created.businessContactNumber,
-        customerWhatsAppStatus: created.notifications?.customerWhatsApp?.status,
-      });
-      setCustomerName('');
-      setPhone('');
-      setPreferredDateTime('');
-      setLocation('');
-      setNotes('');
-    } catch {
-      setErrorMsg(
-        lang === 'kn'
-          ? 'ವಿಚಾರಣೆ ಸಲ್ಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಮ್ಮ 24/7 ಸಹಾಯವಾಣಿಗೆ ಕರೆ ಮಾಡಿ.'
-          : 'Unable to submit your enquiry right now. Please call our 24/7 helpline directly.'
-      );
-    }
+    const { enquiry, whatsappUrl } = addEnquiry({
+      customerName,
+      phone,
+      requiredService,
+      tradition: tradition.includes('North') ? 'North Indian' : 'South Indian',
+      location: location || 'Bengaluru',
+      preferredDateTime,
+      notes,
+    });
+    openExternalLink(whatsappUrl);
+    setConfirmedEnquiry({ id: enquiry.id, whatsappUrl });
+    setCustomerName('');
+    setPhone('');
+    setPreferredDateTime('');
+    setLocation('');
+    setNotes('');
   };
 
   return (
@@ -192,25 +179,35 @@ export const ContactPage: React.FC = () => {
             </div>
 
             {confirmedEnquiry && (
-              <div className="mb-6 bg-surface border border-outline rounded-md p-5 flex flex-col gap-2">
+              <div className="mb-6 bg-surface border border-outline rounded-md p-5 flex flex-col gap-3">
                 <div className="flex items-center gap-2 text-success font-semibold text-sm">
                   <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
                   <span>
                     {lang === 'kn'
                       ? `ಬುಕಿಂಗ್ ವಿಚಾರಣೆ ಸಲ್ಲಿಕೆಯಾಗಿದೆ (${confirmedEnquiry.id})`
-                      : `Booking Enquiry Submitted (${confirmedEnquiry.id})`}
+                      : `Booking Enquiry Logged (${confirmedEnquiry.id})`}
                   </span>
                 </div>
                 <p className="font-body text-sm text-on-surface-variant leading-relaxed">
                   {lang === 'kn'
-                    ? `ಸೇವೆ: ${confirmedEnquiry.requiredService}. ನಮ್ಮ 24/7 ಸಹಾಯವಾಣಿ: ${confirmedEnquiry.businessContactNumber}.`
-                    : `Requested Service: ${confirmedEnquiry.requiredService}. For urgent assistance, call ${confirmedEnquiry.businessContactNumber}.`}
+                    ? 'ನಿಮ್ಮ ವಿವರಗಳನ್ನು ದಾಖಲಿಸಲಾಗಿದೆ ಮತ್ತು ವಾಟ್ಸಾಪ್ (+91 63605 58941) ಸಂದೇಶ ಸಿದ್ಧವಾಗಿದೆ. ವಾಟ್ಸಾಪ್ ಸ್ವಯಂಚಾಲಿತವಾಗಿ ತೆರೆಯದಿದ್ದರೆ ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿರಿ.'
+                    : 'Your arrangement details have been logged locally and prepared for WhatsApp (+91 63605 58941). If WhatsApp did not open automatically, click below to send your pre-filled enquiry.'}
                 </p>
-                {confirmedEnquiry.customerWhatsAppStatus === 'sent' && (
-                  <p className="font-body text-xs font-semibold text-success">
-                    WhatsApp acknowledgement sent to your registered number.
-                  </p>
-                )}
+                <div className="flex flex-wrap gap-3">
+                  <a
+                    href={confirmedEnquiry.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded bg-secondary text-on-secondary font-body font-semibold text-xs hover:opacity-90 transition-opacity"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {lang === 'kn'
+                        ? 'ವಾಟ್ಸಾಪ್‌ನಲ್ಲಿ ವಿವರಗಳನ್ನು ಕಳುಹಿಸಿ'
+                        : `Open WhatsApp (${contact.whatsappNumber})`}
+                    </span>
+                  </a>
+                </div>
               </div>
             )}
 

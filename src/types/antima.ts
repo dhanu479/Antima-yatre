@@ -7,10 +7,7 @@ export type PageRoute =
   | 'rituals'
   | 'gallery'
   | 'contact'
-  | 'staff'
-  | 'owner-register'
-  | 'owner-login'
-  | 'owner-dashboard';
+  | 'staff';
 
 export type ServiceCategoryId =
   | 'transportation'
@@ -61,8 +58,6 @@ export interface GalleryItem {
   imageAlt: string;
 }
 
-export type StaffRole = 'owner' | 'staff';
-
 export type EnquiryStatus =
   | 'Pending Call'
   | 'Coordinator Assigned'
@@ -80,50 +75,6 @@ export interface EnquiryItem {
   notes?: string;
   status: EnquiryStatus;
   createdAt: string;
-  completedAt?: string;
-}
-
-export interface WhatsAppDeliveryStatus {
-  status: 'sent' | 'delivered' | 'read' | 'failed' | 'skipped';
-  recipient: string;
-  templateName: string;
-  messageId?: string;
-  error?: string;
-  attemptedAt: string;
-  updatedAt?: string;
-  retryCount?: number;
-}
-
-export interface OwnerNotificationItem {
-  id: string;
-  enquiryId: string;
-  source: 'quick_support' | 'service_booking';
-  customerName: string;
-  phone: string;
-  requiredService: string;
-  tradition: string;
-  location: string;
-  createdAt: string;
-  whatsappConsent: boolean;
-  read: boolean;
-  ownerWhatsApp: WhatsAppDeliveryStatus;
-  customerWhatsApp: WhatsAppDeliveryStatus;
-}
-
-export interface EnquirySubmissionResult {
-  id: string;
-  requiredService: string;
-  businessContactNumber: string;
-  notifications?: {
-    ownerWhatsApp: WhatsAppDeliveryStatus;
-    customerWhatsApp: WhatsAppDeliveryStatus;
-  };
-}
-
-export interface DeletedEnquiryItem extends EnquiryItem {
-  completedAt: string;
-  deletedAt: string;
-  deletedBy: string;
 }
 
 export interface ContactSettings {
@@ -131,3 +82,34 @@ export interface ContactSettings {
   whatsappNumber: string;
   mapsUrl: string;
 }
+
+export type StaffRole = 'owner' | 'staff';
+
+export interface StaffAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  passwordHash: string | null;
+  salt: string | null;
+  createdAt: string;
+  recoveryKeyHash?: string | null;
+  recoveryKeySalt?: string | null;
+  resetCodeHash?: string | null;
+  resetCodeSalt?: string | null;
+  resetCodeExpiresAt?: number | null;
+  updatedAt?: string;
+}
+
+export interface StaffSession {
+  id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  sessionToken: string;
+  passwordVersion: string;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+

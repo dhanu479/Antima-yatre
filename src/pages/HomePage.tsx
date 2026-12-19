@@ -15,6 +15,7 @@ import {
 import {
   formatTelHref,
   formatWhatsAppHref,
+  openExternalLink,
   useApp,
 } from '../context/AppContext';
 import { IMAGES, SERVICE_CATEGORIES } from '../data/initialData';
@@ -43,18 +44,14 @@ export const HomePage: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [tradition, setTradition] = useState('South Indian');
   const [area, setArea] = useState('');
-  const [whatsappConsent, setWhatsappConsent] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submittedInfo, setSubmittedInfo] = useState<{
+  const [submittedEnquiry, setSubmittedEnquiry] = useState<{
     id: string;
-    businessContactNumber: string;
-    customerWhatsAppStatus?: string;
+    whatsappUrl: string;
   } | null>(null);
 
-  const handleQuickSubmit = async (e: React.FormEvent) => {
+  const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
     if (!familyName.trim() || !phone.trim()) {
       setErrorMsg(
         lang === 'kn'
@@ -64,34 +61,18 @@ export const HomePage: React.FC = () => {
       return;
     }
     setErrorMsg(null);
-    setSubmitting(true);
-    try {
-      const created = await addEnquiry({
-        customerName: familyName,
-        phone,
-        requiredService: 'Quick Support Callback',
-        tradition,
-        location: area || 'Bengaluru',
-        whatsappConsent,
-        source: 'quick_support',
-      });
-      setSubmittedInfo({
-        id: created.id,
-        businessContactNumber: created.businessContactNumber,
-        customerWhatsAppStatus: created.notifications?.customerWhatsApp?.status,
-      });
-      setFamilyName('');
-      setPhone('');
-      setArea('');
-    } catch {
-      setErrorMsg(
-        lang === 'kn'
-          ? 'ವಿಚಾರಣೆ ಸಲ್ಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಮ್ಮ 24/7 ಸಹಾಯವಾಣಿಗೆ ಕರೆ ಮಾಡಿ.'
-          : 'Unable to submit right now. Please call our 24/7 helpline directly.'
-      );
-    } finally {
-      setSubmitting(false);
-    }
+    const { enquiry, whatsappUrl } = addEnquiry({
+      customerName: familyName,
+      phone,
+      requiredService: 'Quick Support Callback',
+      tradition,
+      location: area || 'Bengaluru',
+    });
+    openExternalLink(whatsappUrl);
+    setSubmittedEnquiry({ id: enquiry.id, whatsappUrl });
+    setFamilyName('');
+    setPhone('');
+    setArea('');
   };
 
   return (
@@ -168,40 +149,37 @@ export const HomePage: React.FC = () => {
                 <Headset className="w-7 h-7 text-secondary shrink-0" aria-hidden="true" />
               </div>
 
-              {submittedInfo ? (
+              {submittedEnquiry ? (
                 <div className="bg-surface border border-outline rounded-md p-5 flex flex-col gap-3">
                   <div className="flex items-center gap-2 text-success font-semibold text-sm">
                     <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
                     <span>
-                      {lang === 'kn' ? 'ವಿಚಾರಣೆ ದಾಖಲಾಗಿದೆ' : 'Enquiry Received'} ({submittedInfo.id})
+                      {lang === 'kn' ? 'ವಿಚಾರಣೆ ದಾಖಲಾಗಿದೆ' : 'Enquiry Logged'} ({submittedEnquiry.id})
                     </span>
                   </div>
                   <p className="font-body text-sm text-on-surface-variant leading-relaxed">
                     {lang === 'kn'
-                      ? `ನಮ್ಮ ಬೆಂಗಳೂರು ಸಂಯೋಜಕರು ಶೀಘ್ರದಲ್ಲೇ ನಿಮ್ಮನ್ನು ಸಂಪರ್ಕಿಸುತ್ತಾರೆ. ತುರ್ತು ಸಹಾಯಕ್ಕಾಗಿ ${submittedInfo.businessContactNumber} ಗೆ ಕರೆ ಮಾಡಿ.`
-                      : `Our Bengaluru coordinator has received your request and will call you promptly. For immediate dispatch, call ${submittedInfo.businessContactNumber}.`}
+                      ? 'ನಿಮ್ಮ ವಿವರಗಳನ್ನು ದಾಖಲಿಸಲಾಗಿದೆ ಮತ್ತು ವಾಟ್ಸಾಪ್ ಸಂದೇಶ ಸಿದ್ಧವಾಗಿದೆ. ತಕ್ಷಣದ ಸಮನ್ವಯಕ್ಕಾಗಿ ಕೆಳಗಿನ ವಾಟ್ಸಾಪ್ ಬಟನ್ ಒತ್ತಿರಿ ಅಥವಾ ನೇರವಾಗಿ ಕರೆ ಮಾಡಿ.'
+                      : 'Your enquiry has been saved and pre-filled for WhatsApp (+91 63605 58941). If WhatsApp did not open automatically, tap the button below.'}
                   </p>
-                  {submittedInfo.customerWhatsAppStatus === 'sent' && (
-                    <p className="font-body text-xs font-semibold text-success">
-                      {lang === 'kn'
-                        ? 'ನಿಮ್ಮ ವಾಟ್ಸಾಪ್ ಸಂಖ್ಯೆಗೆ ದೃಢೀಕರಣ ಸಂದೇಶ ಕಳುಹಿಸಲಾಗಿದೆ.'
-                        : 'WhatsApp confirmation sent to your phone number.'}
-                    </p>
-                  )}
                   <div className="flex flex-wrap gap-3 pt-1">
+                    <a
+                      href={submittedEnquiry.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-secondary text-on-secondary font-semibold text-xs hover:opacity-90 transition-opacity"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {lang === 'kn' ? 'ವಾಟ್ಸಾಪ್‌ನಲ್ಲಿ ಕಳುಹಿಸಿ' : 'Send on WhatsApp'}
+                      </span>
+                    </a>
                     <button
                       type="button"
-                      onClick={() => setSubmittedInfo(null)}
+                      onClick={() => setSubmittedEnquiry(null)}
                       className="px-4 py-2 rounded border border-primary text-primary font-semibold text-xs hover:bg-surface-container transition-colors"
                     >
                       {lang === 'kn' ? 'ಮತ್ತೊಂದು ವಿಚಾರಣೆ ಕಳುಹಿಸಿ' : 'Submit Another Request'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate('contact')}
-                      className="px-4 py-2 rounded bg-secondary text-on-secondary font-semibold text-xs hover:opacity-90 transition-opacity"
-                    >
-                      {lang === 'kn' ? 'ಪೂರ್ಣ ಬುಕಿಂಗ್ ಫಾರ್ಮ್' : 'Full Booking Form'}
                     </button>
                   </div>
                 </div>
@@ -272,20 +250,6 @@ export const HomePage: React.FC = () => {
                     </label>
                   </div>
 
-                  <label className="flex items-start gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={whatsappConsent}
-                      onChange={(e) => setWhatsappConsent(e.target.checked)}
-                      className="mt-0.5 rounded border-outline text-primary focus:ring-primary"
-                    />
-                    <span className="font-body text-xs text-on-surface-variant leading-snug">
-                      {lang === 'kn'
-                        ? 'ನನ್ನ ಫೋನ್ ಸಂಖ್ಯೆಗೆ ವಾಟ್ಸಾಪ್ ದೃಢೀಕರಣ ಸಂದೇಶವನ್ನು ಪಡೆಯಲು ನಾನು ಒಪ್ಪುತ್ತೇನೆ.'
-                        : 'I consent to receive an automatic WhatsApp acknowledgement on my phone number.'}
-                    </span>
-                  </label>
-
                   {errorMsg && (
                     <p className="font-body text-xs font-semibold text-error" role="alert">
                       {errorMsg}
@@ -294,17 +258,10 @@ export const HomePage: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded bg-secondary text-on-secondary font-body font-semibold text-sm transition-opacity duration-150 hover:opacity-90 disabled:opacity-60"
+                    className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded bg-secondary text-on-secondary font-body font-semibold text-sm transition-opacity duration-150 hover:opacity-90"
                   >
                     <span>
-                      {submitting
-                        ? lang === 'kn'
-                          ? 'ಸಲ್ಲಿಸಲಾಗುತ್ತಿದೆ...'
-                          : 'Submitting...'
-                        : lang === 'kn'
-                          ? 'ತಕ್ಷಣದ ಕರೆಗೆ ವಿನಂತಿಸಿ'
-                          : 'Request Immediate Callback'}
+                      {lang === 'kn' ? 'ತಕ್ಷಣದ ಕರೆಗೆ ವಿನಂತಿಸಿ' : 'Request Immediate Callback'}
                     </span>
                   </button>
                 </form>

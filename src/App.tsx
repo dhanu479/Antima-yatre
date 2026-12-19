@@ -13,26 +13,9 @@ import { RitualsPage } from './pages/RitualsPage';
 import { GalleryPage } from './pages/GalleryPage';
 import { ContactPage } from './pages/ContactPage';
 import { StaffDashboardPage } from './pages/StaffDashboardPage';
-import { OwnerRegisterPage } from './pages/OwnerRegisterPage';
-import { OwnerLoginPage } from './pages/OwnerLoginPage';
 
 const AppShell: React.FC = () => {
-  const { route, staffAuth } = useApp();
-
-  if (route === 'owner-register') {
-    return <OwnerRegisterPage />;
-  }
-
-  if (route === 'owner-login') {
-    return <OwnerLoginPage />;
-  }
-
-  if (route === 'owner-dashboard') {
-    if (!staffAuth.loading && !staffAuth.authenticated) {
-      return <OwnerLoginPage />;
-    }
-    return <StaffDashboardPage requireOwner />;
-  }
+  const { route } = useApp();
 
   if (route === 'staff') {
     return <StaffDashboardPage />;
